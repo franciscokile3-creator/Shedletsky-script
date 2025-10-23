@@ -1,0 +1,364 @@
+-- Rayfield GUI with Smooth Animation Aimer + PREDICTION + AIM MODE
+-- Animation IDs: rbxassetid://119462383658044 & rbxassetid://116618003477002
+-- SHEDLETSKY SCRIPT by Blue Leaves
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local localPlayer = Players.LocalPlayer
+local character = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local camera = workspace.CurrentCamera
+
+-- Multiple Animation IDs
+local ANIMATION_IDS = {
+    "119462383658044",
+    "116618003477002"
+}
+
+-- Aiming settings
+local AIM_SPEED = 0.12
+local PREDICTION_STRENGTH = 0.15
+local AIM_MODE = "Smooth"  -- "Snappy" or "Smooth"
+local currentTarget = nil
+local targetVelocities = {}
+
+-- Rayfield loading
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Window = Rayfield:CreateWindow({
+   Name = "Shedletsky Script",
+   LoadingTitle = "Shedletsky Script",
+   LoadingSubtitle = "by Blue Leaves",
+   ConfigurationSaving = {
+      Enabled = true,
+      FolderName = "ShedletskyConfig",
+      FileName = "Config"
+   },
+   Discord = {
+      Enabled = false,
+      Invite = "noinvitelink",
+      RememberJoins = true
+   },
+   KeySystem = false
+})
+
+local MainTab = Window:CreateTab("Main", 4483362458)
+local SettingsTab = Window:CreateTab("Settings", 4483362458)
+
+-- Variables
+local autoAimEnabled = false
+local highestHPEnabled = true
+local isAnimationPlaying = false
+
+-- Connections
+local heartbeatConnection
+local characterAddedConnection
+local animationConnections = {}
+
+-- Function to get aim speed based on mode
+local function getAimSpeed()
+    if AIM_MODE == "Snappy" then
+        return 0.28
+    else -- Smooth
+        return 0.12
+    end
+end
+
+-- Function to find the player with the highest HP
+local function getHighestHPPlayer()
+    local maxHP = 0
+    local target = nil
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer and player.Character then
+            local hum = player.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > maxHP then
+                maxHP = hum.Health
+                target = player.Character
+            end
+        end
+    end
+    return target
+end
+
+-- Velocity prediction system
+local function updateTargetVelocity(target)
+    if not target or not target:FindFirstChild("HumanoidRootPart") then return Vector3.new() end
+    
+    local rootPart = target.HumanoidRootPart
+    local charName = target.Parent.Name
+    
+    if not targetVelocities[charName] then
+        targetVelocities[charName] = {positions = {}, times = {}}
+    end
+    
+    local velocityData = targetVelocities[charName]
+    local currentTime = tick()
+    local currentPos = rootPart.Position
+    
+    table.insert(velocityData.positions, currentPos)
+    table.insert(velocityData.times, currentTime)
+    
+    if #velocityData.positions > 10 then
+        table.remove(velocityData.positions, 1)
+        table.remove(velocityData.times, 1)
+    end
+    
+    if #velocityData.positions >= 3 then
+        local recentPos = velocityData.positions[#velocityData.positions]
+        local secondPos = velocityData.positions[#velocityData.positions - 2] or recentPos
+        local thirdPos = velocityData.positions[#velocityData.positions - 3] or recentPos
+        
+        local v1 = (recentPos - secondPos)
+        local v2 = (secondPos - thirdPos)
+        
+        local avgVelocity = (v1 + v2) / 2
+        return avgVelocity
+    end
+    
+    return rootPart.AssemblyLinearVelocity
+end
+
+-- Predictive camera interpolation (MODE AWARE)
+local function smoothAimAtTarget(target)
+    if not target or not target:FindFirstChild("Head") or not target:FindFirstChild("HumanoidRootPart") then return end
+    
+    local head = target.Head
+    local rootPart = target.HumanoidRootPart
+    local charName = target.Parent.Name
+    
+    local velocity = updateTargetVelocity(target)
+    local predictionOffset = velocity * PREDICTION_STRENGTH
+    local predictedHeadPos = rootPart.Position + Vector3.new(0, 2, 0) + predictionOffset
+    
+    local targetCFrame = CFrame.new(camera.CFrame.Position, predictedHeadPos)
+    
+    -- Use mode-specific speed
+    local modeSpeed = getAimSpeed()
+    camera.CFrame = camera.CFrame:Lerp(targetCFrame, modeSpeed)
+end
+
+-- Main aiming loop
+local function checkAndAim()
+    if not autoAimEnabled or not isAnimationPlaying then return end
+    
+    local newTarget = getHighestHPPlayer()
+    
+    if newTarget and (newTarget ~= currentTarget) then
+        currentTarget = newTarget
+    end
+    
+    if currentTarget then
+        smoothAimAtTarget(currentTarget)
+    end
+end
+
+-- Start/Stop functions
+local function startLoop()
+    if heartbeatConnection then return end
+    heartbeatConnection = RunService.Heartbeat:Connect(checkAndAim)
+end
+
+local function stopLoop()
+    if heartbeatConnection then
+        heartbeatConnection:Disconnect()
+        heartbeatConnection = nil
+    end
+    currentTarget = nil
+end
+
+-- Animation monitoring (MULTIPLE IDS)
+local function monitorAnimation()
+    for _, conn in pairs(animationConnections) do
+        conn:Disconnect()
+    end
+    animationConnections = {}
+    
+    isAnimationPlaying = false
+    
+    local function checkTrack(track)
+        for _, animId in ipairs(ANIMATION_IDS) do
+            if track.Animation.AnimationId == "rbxassetid://" .. animId then
+                local stoppedConn = track.Stopped:Connect(function()
+                    isAnimationPlaying = false
+                    if autoAimEnabled then
+                        stopLoop()
+                    end
+                end)
+                
+                local playingConn = track:GetPropertyChangedSignal("IsPlaying"):Connect(function()
+                    if track.IsPlaying then
+                        isAnimationPlaying = true
+                        if autoAimEnabled then
+                            startLoop()
+                        end
+                    end
+                end)
+                
+                if track.IsPlaying then
+                    isAnimationPlaying = true
+                    if autoAimEnabled then
+                        startLoop()
+                    end
+                end
+                
+                table.insert(animationConnections, stoppedConn)
+                table.insert(animationConnections, playingConn)
+                break
+            end
+        end
+    end
+    
+    for _, track in ipairs(humanoid:GetPlayingAnimationTracks()) do
+        checkTrack(track)
+    end
+    
+    table.insert(animationConnections, humanoid.AnimationPlayed:Connect(checkTrack))
+end
+
+-- Character respawn handler
+local function onCharacterAdded(newCharacter)
+    character = newCharacter
+    humanoid = character:WaitForChild("Humanoid")
+    
+    for _, conn in pairs(animationConnections) do
+        conn:Disconnect()
+    end
+    animationConnections = {}
+    stopLoop()
+    currentTarget = nil
+    targetVelocities = {}
+    
+    monitorAnimation()
+end
+
+-- Initialize
+monitorAnimation()
+characterAddedConnection = localPlayer.CharacterAdded:Connect(onCharacterAdded)
+
+-- GUI Elements
+local Section = MainTab:CreateSection("Shedletsky Animation Aimer")
+
+MainTab:CreateParagraph({
+    Title = "Animation IDs",
+    Content = "119462383658044\n116618003477002"
+})
+
+local AutoAimToggle = MainTab:CreateToggle({
+   Name = "Enable Shedletsky Auto Aim",
+   CurrentValue = false,
+   Flag = "ShedletskyAutoAimToggle",
+   Callback = function(Value)
+      autoAimEnabled = Value
+      if Value and isAnimationPlaying then
+         startLoop()
+      elseif not Value then
+         stopLoop()
+      end
+   end,
+})
+
+-- AIM MODE DROPDOWN
+local AimModeSection = MainTab:CreateSection("🎯 Aim Mode")
+
+local AimModeDropdown = MainTab:CreateDropdown({
+   Name = "Aim Mode",
+   Options = {"Snappy", "Smooth"},
+   CurrentOption = "Smooth",
+   Flag = "AimModeDropdown",
+   Callback = function(Option)
+      AIM_MODE = Option
+   end,
+})
+
+-- Settings Tab
+local PredictSection = SettingsTab:CreateSection("🔮 Prediction")
+
+local PredictionSlider = SettingsTab:CreateSlider({
+   Name = "Prediction Strength",
+   Range = {0, 0.3},
+   Increment = 0.01,
+   Suffix = "",
+   CurrentValue = 0.15,
+   Flag = "PredictionSlider",
+   Callback = function(Value)
+      PREDICTION_STRENGTH = Value
+   end,
+})
+
+local PresetSection = SettingsTab:CreateSection("⚡ Shedletsky Presets")
+
+SettingsTab:CreateButton({
+   Name = "🔥 Snappy + Strong Pred",
+   Callback = function()
+      AIM_MODE = "Snappy"
+      PREDICTION_STRENGTH = 0.25
+   end,
+})
+
+SettingsTab:CreateButton({
+   Name = "⚡ Smooth + Balanced",
+   Callback = function()
+      AIM_MODE = "Smooth"
+      PREDICTION_STRENGTH = 0.15
+   end,
+})
+
+SettingsTab:CreateButton({
+   Name = "🎮 Ultra Smooth",
+   Callback = function()
+      AIM_MODE = "Smooth"
+      PREDICTION_STRENGTH = 0.10
+   end,
+})
+
+local InfoSection = SettingsTab:CreateSection("📊 Status")
+
+local TargetInfoButton = SettingsTab:CreateButton({
+   Name = "🎯 Current Target Info",
+   Callback = function()
+      if currentTarget then
+         local hum = currentTarget:FindFirstChildOfClass("Humanoid")
+         local vel = updateTargetVelocity(currentTarget)
+         local speed = vel.Magnitude
+         local modeSpeed = getAimSpeed()
+         Rayfield:Notify({
+            Title = "🎯 SHEDLETSKY LOCKED: " .. currentTarget.Parent.Name,
+            Content = string.format("HP: %d\nSpeed: %.1f\nMode: %s (%.2f)\nPred: %.2f", 
+                hum.Health, speed, AIM_MODE, modeSpeed, PREDICTION_STRENGTH),
+            Duration = 5,
+         })
+      else
+         local target = getHighestHPPlayer()
+         if target then
+            local hum = target:FindFirstChildOfClass("Humanoid")
+            Rayfield:Notify({
+               Title = "Highest HP Ready",
+               Content = target.Parent.Name .. " (" .. hum.Health .. " HP)",
+               Duration = 3,
+            })
+         else
+            Rayfield:Notify({
+               Title = "No Targets",
+               Content = "Waiting for players...",
+               Duration = 3,
+            })
+         end
+      end
+   end,
+})
+
+local StatusButton = SettingsTab:CreateButton({
+   Name = "📈 Shedletsky Status",
+   Callback = function()
+      local status = autoAimEnabled and (isAnimationPlaying and "🔥 ACTIVE" or "⏳ WAITING") or "❌ DISABLED"
+      local modeSpeed = getAimSpeed()
+      Rayfield:Notify({
+         Title = "Shedletsky Script Status",
+         Content = string.format("Status: %s\n🎯 Mode: %s (%.2f)\n🔮 Prediction: %.2f\nAnimations: 2", 
+            status, AIM_MODE, modeSpeed, PREDICTION_STRENGTH),
+         Duration = 5,
+      })
+   end,
+})
